@@ -1,0 +1,4 @@
+Date,Time,Direction,Entry Price,Stop Loss,Tags
+2025-03-10,14:30:00,Long,18000.25,17990.25,"breakout,morning"
+2025-03-11,15:45:00,Short,18120.50,18132.50,"reversal,afternoon"
+2025-03-12,13:05:00,Long,17950.00,17940.00,"trend,pullback"
