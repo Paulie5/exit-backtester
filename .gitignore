@@ -5,3 +5,6 @@ __pycache__/
 data/cache/
 output/report.html
 output/full_replay.log
+output/*.log
+.env
+config.local.yaml

@@ -13,7 +13,8 @@ A Python tool that replays discretionary NQ futures trades tick-by-tick under mu
 ```
 nq_exit_tool/
 ├── main.py                  # Entry point
-├── config.yaml              # All user-configurable parameters (variants, API key, column names)
+├── config.yaml              # All user-configurable parameters (variants, column names, etc.)
+├── config.example.yaml      # Safe template config for sharing/commits
 ├── loader.py                # Parses TraderSync CSV and config.yaml
 ├── databento_fetcher.py     # Fetches and caches MBP-1 tick data from Databento
 ├── replay_engine.py         # Core tick-by-tick simulation engine
@@ -47,17 +48,19 @@ replay_engine.py  ────────────────────�
 
 ---
 
-## The Five Fields Used From TraderSync CSV
+## CSV Fields Used
 
-Everything else in the TraderSync export is ignored.
+CSV format expected by the loader:
 
 | Field | Config key | Description |
 |---|---|---|
+| Date | `date_col` | Trade date, format `DD-MM-YYYY` |
+| Entry time | `entry_time_col` | Entry time, format `HH:MM` |
 | Entry price | `entry_price_col` | Exact fill price |
-| Date | `date_col` | Trade date, format `YYYY-MM-DD` |
-| Time | `time_col` | Entry time, format `HH:MM:SS` |
 | Direction | `direction_col` | `Long` or `Short` |
 | Stop loss | `stop_loss_col` | Initial stop at trade open — defines 1R |
+| Exit price | `exit_price_col` | Logged in CSV but ignored by replay |
+| Exit time | `exit_time_col` | Logged in CSV but ignored by replay |
 | Tags | `tags_col` | Comma-separated setup labels from TraderSync |
 
 **1R per trade = `abs(entry_price - stop_loss)`** — this varies trade by trade.
@@ -205,19 +208,21 @@ variants:                        # Define as many as needed — no code changes 
         step: float
 
 databento:
-  api_key: "YOUR_API_KEY_HERE"   # Databento historical API key
+  api_key: "${DATABENTO_API_KEY}" # Uses environment variable
   dataset: "GLBX.MDP3"
   schema: "mbp-1"
   symbol: "NQ.c.0"
   cache_dir: "data/cache"
 
 csv:                             # Map to exact column headers in TraderSync export
-  date_col: "Date"
-  time_col: "Time"
-  direction_col: "Direction"
-  entry_price_col: "Entry Price"
-  stop_loss_col: "Stop Loss"
-  tags_col: "Tags"
+  date_col: "date"
+  entry_time_col: "entry_time"
+  direction_col: "direction"
+  entry_price_col: "entry_price"
+  stop_loss_col: "stop_loss"
+  exit_price_col: "exit_price"
+  exit_time_col: "exit_time"
+  tags_col: "tags"
 
 output:
   report_path: "output/report.html"
@@ -231,7 +236,8 @@ output:
 # Install dependencies
 pip install -r requirements.txt
 
-# Add your Databento API key to config.yaml
+# Set your Databento API key in an environment variable
+export DATABENTO_API_KEY="db-..."
 
 # Run
 python main.py --csv trades.csv --config config.yaml

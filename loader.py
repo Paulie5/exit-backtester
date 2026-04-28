@@ -7,13 +7,28 @@ import yaml
 import pandas as pd
 import datetime
 import itertools
+import os
 from zoneinfo import ZoneInfo
 from replay_engine import Variant, Level
 
 
 def load_config(config_path: str) -> dict:
     with open(config_path, "r") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f)
+
+    db_cfg = config.get("databento", {})
+    configured_key = str(db_cfg.get("api_key", "")).strip()
+    if configured_key in {"", "YOUR_API_KEY_HERE", "${DATABENTO_API_KEY}"}:
+        env_key = os.getenv("DATABENTO_API_KEY", "").strip()
+        if not env_key:
+            raise ValueError(
+                "Databento API key missing. Set databento.api_key in config or "
+                "export DATABENTO_API_KEY."
+            )
+        db_cfg["api_key"] = env_key
+        config["databento"] = db_cfg
+
+    return config
 
 
 def parse_variants(config: dict) -> list[Variant]:
