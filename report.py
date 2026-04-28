@@ -53,12 +53,12 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 <head>
 <meta charset="UTF-8">
 <title>NQ Exit Strategy Research</title>
-<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{ font-family: 'Segoe UI', Arial, sans-serif; background: #0d1117; color: #e6edf3; padding: 20px; }}
   h1 {{ font-size: 1.4rem; margin-bottom: 16px; color: #58a6ff; }}
   h2 {{ font-size: 1.05rem; margin: 24px 0 10px; color: #79c0ff; }}
+  .section-subtitle {{ font-size: 0.8rem; color: #8b949e; margin: -4px 0 10px; }}
   .filters {{ display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px;
               background: #161b22; padding: 14px; border-radius: 8px; border: 1px solid #30363d; }}
   .filter-group {{ display: flex; flex-direction: column; gap: 6px; }}
@@ -91,6 +91,11 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
   #trade-table td:nth-child(3) {{ text-align: left; }}
   .pos {{ color: #3fb950; }} .neg {{ color: #f85149; }} .neu {{ color: #8b949e; }}
   #trade-count {{ font-size: 0.8rem; color: #8b949e; margin-bottom: 6px; }}
+  .pager {{ display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; }}
+  .pager button {{ background: #21262d; color: #e6edf3; border: 1px solid #30363d;
+                   border-radius: 6px; padding: 4px 10px; font-size: 0.8rem; cursor: pointer; }}
+  .pager button:disabled {{ opacity: 0.45; cursor: not-allowed; }}
+  .pager-label {{ font-size: 0.8rem; color: #8b949e; }}
 </style>
 </head>
 <body>
@@ -114,6 +119,7 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 </div>
 
 <h2>Fixed Trail, No Target</h2>
+<div class="section-subtitle" id="stats-meta-fixed-no-target"></div>
 <div class="chart-container">
 <table id="stats-table-fixed-no-target">
   <thead>
@@ -133,6 +139,7 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 </div>
 
 <h2>Fixed Trail, Fixed Take Profit Target</h2>
+<div class="section-subtitle" id="stats-meta-fixed-target"></div>
 <div class="chart-container">
 <table id="stats-table-fixed-target">
   <thead>
@@ -152,6 +159,7 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 </div>
 
 <h2>Stepped Trail, Fixed Take Profit Target</h2>
+<div class="section-subtitle" id="stats-meta-stepped-target"></div>
 <div class="chart-container">
 <table id="stats-table-stepped-target">
   <thead>
@@ -170,13 +178,13 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 </table>
 </div>
 
-<h2>MFE Distribution (All Trades)</h2>
-<div class="chart-container">
-  <div id="chart-mfe" style="height:300px"></div>
-</div>
-
 <h2>Per-Trade Breakdown</h2>
 <div id="trade-count"></div>
+<div class="pager">
+  <button id="prev-page">Previous</button>
+  <span class="pager-label" id="page-label"></span>
+  <button id="next-page">Next</button>
+</div>
 <div class="chart-container" id="trade-table-wrap">
 <table id="trade-table">
   <thead>
@@ -227,6 +235,9 @@ ALL_TAGS.forEach(tag => {{
 }});
 
 let activeTags = new Set(['__all__']);
+const MAX_STATS_ROWS = 200;
+const PAGE_SIZE = 100;
+let currentPage = 1;
 
 function toggleTag(tag) {{
   if (tag === '__all__') {{
@@ -240,6 +251,7 @@ function toggleTag(tag) {{
   document.querySelectorAll('.tag-btn').forEach(b => {{
     b.classList.toggle('active', activeTags.has(b.dataset.tag));
   }});
+  currentPage = 1;
   update();
 }}
 
@@ -304,13 +316,18 @@ function buildRankedSection(data, sectionKey) {{
   }});
 }}
 
-function renderStatsSection(stats, bodyId) {{
+function renderStatsSection(stats, bodyId, metaId) {{
   const body = document.getElementById(bodyId);
+  const meta = document.getElementById(metaId);
   if (!stats.length) {{
+    meta.textContent = 'Showing top 0 of 0 variants';
     body.innerHTML = '<tr><td colspan="8" style="color:#8b949e">No variants in this section</td></tr>';
     return;
   }}
-  body.innerHTML = stats.map((s, idx) => {{
+  const total = stats.length;
+  const limited = stats.slice(0, MAX_STATS_ROWS);
+  meta.textContent = `Showing top ${{Math.min(MAX_STATS_ROWS, total)}} of ${{total}} variants`;
+  body.innerHTML = limited.map((s, idx) => {{
     if (!s.n) return `<tr><td>${{s.variant}}</td><td colspan="7" style="color:#8b949e">No data</td></tr>`;
     const rClass = parseFloat(s.totalR) >= 0 ? 'pos' : 'neg';
     const eClass = parseFloat(s.expectancy) >= 0 ? 'pos' : 'neg';
@@ -327,36 +344,6 @@ function renderStatsSection(stats, bodyId) {{
   }}).join('');
 }}
 
-function renderMFE(data) {{
-  // One histogram per variant showing MFE distribution
-  const byVariant = {{}};
-  ALL_VARIANTS.forEach(v => {{ byVariant[v] = []; }});
-  // Use unique trades (one row per trade, any variant for MFE)
-  const seen = new Set();
-  data.forEach(r => {{
-    if (!seen.has(r.trade_index + r.variant)) {{
-      seen.add(r.trade_index + r.variant);
-      if (byVariant[r.variant]) byVariant[r.variant].push(r.mfe_r);
-    }}
-  }});
-
-  const traces = ALL_VARIANTS.map(v => ({{
-    x: byVariant[v], name: v, type: 'histogram',
-    opacity: 0.7, autobinx: true,
-    marker: {{ color: variantColor[v] }},
-  }}));
-
-  Plotly.react('chart-mfe', traces, {{
-    paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
-    font: {{ color: '#e6edf3', size: 11 }},
-    barmode: 'overlay',
-    xaxis: {{ title: 'MFE in R', gridcolor: '#21262d' }},
-    yaxis: {{ title: 'Count', gridcolor: '#21262d' }},
-    legend: {{ bgcolor: 'transparent' }},
-    margin: {{ t: 10, r: 10, b: 40, l: 50 }},
-  }}, {{responsive: true}});
-}}
-
 let sortCol = 'timestamp', sortAsc = true;
 function sortTable(col) {{
   if (sortCol === col) sortAsc = !sortAsc;
@@ -370,10 +357,18 @@ function renderTradeTable(data) {{
     if (typeof av === 'number') return sortAsc ? av - bv : bv - av;
     return sortAsc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
   }});
+  const totalRows = sorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const startIdx = (currentPage - 1) * PAGE_SIZE;
+  const paged = sorted.slice(startIdx, startIdx + PAGE_SIZE);
   document.getElementById('trade-count').textContent =
-    `Showing ${{sorted.length}} rows (${{new Set(sorted.map(r=>r.trade_index)).size}} trades × variants)`;
+    `Showing ${{paged.length}} of ${{totalRows}} rows (${{new Set(sorted.map(r=>r.trade_index)).size}} trades × variants)`;
+  document.getElementById('page-label').textContent = `Page ${{currentPage}} / ${{totalPages}}`;
+  document.getElementById('prev-page').disabled = currentPage <= 1;
+  document.getElementById('next-page').disabled = currentPage >= totalPages;
   const body = document.getElementById('trade-body');
-  body.innerHTML = sorted.map(r => {{
+  body.innerHTML = paged.map(r => {{
     const rc = r.outcome_r > 0 ? 'pos' : r.outcome_r < 0 ? 'neg' : 'neu';
     const date = r.timestamp ? r.timestamp.split('T')[0] : '';
     return `<tr>
@@ -392,14 +387,15 @@ function renderTradeTable(data) {{
 
 function update() {{
   const filtered = getFiltered();
-  renderStatsSection(buildRankedSection(filtered, 'fixed_no_target'), 'stats-body-fixed-no-target');
-  renderStatsSection(buildRankedSection(filtered, 'fixed_target'), 'stats-body-fixed-target');
-  renderStatsSection(buildRankedSection(filtered, 'stepped_target'), 'stats-body-stepped-target');
-  renderMFE(filtered);
+  renderStatsSection(buildRankedSection(filtered, 'fixed_no_target'), 'stats-body-fixed-no-target', 'stats-meta-fixed-no-target');
+  renderStatsSection(buildRankedSection(filtered, 'fixed_target'), 'stats-body-fixed-target', 'stats-meta-fixed-target');
+  renderStatsSection(buildRankedSection(filtered, 'stepped_target'), 'stats-body-stepped-target', 'stats-meta-stepped-target');
   renderTradeTable(filtered);
 }}
 
-document.getElementById('dir-filter').addEventListener('change', update);
+document.getElementById('dir-filter').addEventListener('change', () => {{ currentPage = 1; update(); }});
+document.getElementById('prev-page').addEventListener('click', () => {{ currentPage -= 1; update(); }});
+document.getElementById('next-page').addEventListener('click', () => {{ currentPage += 1; update(); }});
 update();
 </script>
 </body>
