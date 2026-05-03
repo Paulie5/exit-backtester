@@ -1,0 +1,38 @@
+variants:
+  - mode: fixed
+    hard_target: null
+    trail_range: [0.5, 4.0]
+    increment: 0.5
+
+  - mode: fixed
+    trail_range: [0.5, 4.0]
+    target_range: [2.0, 10.0]
+    increment: 0.5
+
+  - mode: stepped
+    target_range: [2.0, 10.0]
+    include_no_target: true
+    max_levels: 3
+    start_range: [1.0, 3.0]
+    trailing_range: [1.0, 3.0]
+    increment: 0.5
+
+databento:
+  api_key: "${DATABENTO_API_KEY}"
+  dataset: "GLBX.MDP3"
+  schema: "mbp-1"
+  symbol: "NQ.c.0"
+  cache_dir: "data/cache"
+
+csv:
+  date_col: "date"
+  entry_time_col: "entry_time"
+  direction_col: "direction"
+  entry_price_col: "entry_price"
+  stop_loss_col: "stop_loss"
+  exit_price_col: "exit_price"
+  exit_time_col: "exit_time"
+  tags_col: "tags"
+
+output:
+  report_path: "output/report.html"

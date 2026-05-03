@@ -1,7 +1,13 @@
 .venv/
+venv/
 __pycache__/
+debug.txt
 *.pyc
 
 data/cache/
 output/report.html
 output/full_replay.log
+output/*.log
+output/*.csv
+.env
+config.local.yaml

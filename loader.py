@@ -7,12 +7,28 @@ import yaml
 import pandas as pd
 import datetime
 import itertools
+import os
+from zoneinfo import ZoneInfo
 from replay_engine import Variant, Level
 
 
 def load_config(config_path: str) -> dict:
     with open(config_path, "r") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f)
+
+    db_cfg = config.get("databento", {})
+    configured_key = str(db_cfg.get("api_key", "")).strip()
+    if configured_key in {"", "YOUR_API_KEY_HERE", "${DATABENTO_API_KEY}"}:
+        env_key = os.getenv("DATABENTO_API_KEY", "").strip()
+        if not env_key:
+            raise ValueError(
+                "Databento API key missing. Set databento.api_key in config or "
+                "export DATABENTO_API_KEY."
+            )
+        db_cfg["api_key"] = env_key
+        config["databento"] = db_cfg
+
+    return config
 
 
 def parse_variants(config: dict) -> list[Variant]:
@@ -121,6 +137,15 @@ def parse_variants(config: dict) -> list[Variant]:
                         hard_target=hard_target,
                         levels=levels,
                     ))
+            stepped_variant_count = sum(
+                1
+                for variant in variants
+                if variant.mode == "stepped"
+            )
+            print(
+                f"Generated {len(level_sets):,} valid level sets, "
+                f"{stepped_variant_count:,} stepped variants total"
+            )
         else:
             raise ValueError(f"Unknown variant mode: {v['mode']}")
     return variants
@@ -128,25 +153,66 @@ def parse_variants(config: dict) -> list[Variant]:
 
 def load_trades(csv_path: str, cfg: dict) -> list[dict]:
     """
-    Reads the TraderSync CSV and returns a list of trade dicts.
+    Reads the trades CSV and returns a list of trade dicts.
     Column names are driven entirely by the csv section of config.yaml.
     """
     c = cfg["csv"]
     df = pd.read_csv(csv_path, dtype=str)
     df.columns = df.columns.str.strip()
 
+    def csv_row_num(df_index) -> str:
+        # Usually +2 because pandas indices are 0-based and CSV row 1 is the header.
+        try:
+            return str(int(df_index) + 2)
+        except Exception:
+            return str(df_index)
+
     trades = []
     for i, row in df.iterrows():
         try:
-            timestamp = datetime.datetime.fromisoformat(
-                row[c["timestamp_col"]].strip()
-            )
+            date_str = row[c["date_col"]].strip()
+            time_str = row[c["entry_time_col"]].strip()
+            local_dt = datetime.datetime.strptime(
+                f"{date_str} {time_str}",
+                "%d-%m-%Y %H:%M",
+            ).replace(tzinfo=ZoneInfo("Europe/London"))
+            timestamp = local_dt.astimezone(datetime.timezone.utc)
 
             entry_price = float(row[c["entry_price_col"]])
             stop_loss = float(row[c["stop_loss_col"]])
-            direction = row[c["direction_col"]].strip()
+            direction = row[c["direction_col"]].strip().lower()
             tags_raw = row.get(c["tags_col"], "")
             tags = [t.strip() for t in str(tags_raw).split(",") if t.strip()]
+            _ = row[c["exit_price_col"]]
+            _ = row[c["exit_time_col"]]
+
+            if direction not in {"long", "short"}:
+                raise ValueError(
+                    f"invalid direction '{row[c['direction_col']]}' "
+                    f"(expected 'long' or 'short')"
+                )
+            if entry_price <= 0 or stop_loss <= 0:
+                raise ValueError(
+                    f"non-positive price detected (entry={entry_price}, stop={stop_loss})"
+                )
+            if direction == "long" and stop_loss >= entry_price:
+                raise ValueError(
+                    f"long trade has stop_loss >= entry_price "
+                    f"({stop_loss} >= {entry_price})"
+                )
+            if direction == "short" and stop_loss <= entry_price:
+                raise ValueError(
+                    f"short trade has stop_loss <= entry_price "
+                    f"({stop_loss} <= {entry_price})"
+                )
+
+            one_r = abs(entry_price - stop_loss)
+            if entry_price > 0 and (one_r / entry_price) > 0.10:
+                print(
+                    f"WARNING: CSV row {csv_row_num(i)} has unusually large 1R "
+                    f"({one_r:.2f} points, {one_r / entry_price:.1%} of entry). "
+                    "Check entry and stop mapping."
+                )
 
             trades.append({
                 "index": i,
@@ -157,7 +223,7 @@ def load_trades(csv_path: str, cfg: dict) -> list[dict]:
                 "tags": tags,
             })
         except Exception as e:
-            print(f"WARNING: Skipping row {i}: {e}")
+            print(f"WARNING: Skipping CSV row {csv_row_num(i)}: {e}")
 
     print(f"Loaded {len(trades)} trades from {csv_path}")
     return trades
