@@ -7,18 +7,28 @@ All charts and tables respond to direction + tag filters.
 import json
 from replay_engine import TradeResult
 import pandas as pd
+import datetime
+from zoneinfo import ZoneInfo
 
 
 def results_to_df(results: list[TradeResult], trades: list[dict]) -> pd.DataFrame:
     rows = []
     trade_map = {t["index"]: t for t in trades}
+    london_tz = ZoneInfo("Europe/London")
     for r in results:
         trade = trade_map.get(r.trade_index, {})
         mode = "fixed" if r.variant_name.startswith("Fixed trail") else "stepped"
         has_target = "no target" not in r.variant_name
+        ts = trade.get("timestamp")
+        if ts is not None and hasattr(ts, "astimezone"):
+            ts_london = ts.astimezone(london_tz)
+            entry_time_london_minutes = ts_london.hour * 60 + ts_london.minute
+        else:
+            entry_time_london_minutes = None
         rows.append({
             "trade_index": r.trade_index,
             "timestamp": trade.get("timestamp", "").isoformat() if trade.get("timestamp") else "",
+            "entry_time_london_minutes": entry_time_london_minutes,
             "direction": r.direction,
             "tags": ", ".join(trade.get("tags", [])),
             "variant": r.variant_name,
@@ -47,6 +57,41 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
     data_json = df.to_json(orient="records")
     tags_json = json.dumps(all_tags)
     variants_json = json.dumps(all_variants)
+
+    # Build 30-minute dropdown options for entry time filtering.
+    # Requirement: options come from 09:30 to 17:00 US Eastern, converted to Europe/London.
+    et_tz = ZoneInfo("America/New_York")
+    london_tz = ZoneInfo("Europe/London")
+    reference_ts = None
+    for t in trades:
+        if t.get("timestamp") is not None:
+            reference_ts = t["timestamp"]
+            break
+    if reference_ts is not None and hasattr(reference_ts, "astimezone"):
+        reference_date = reference_ts.astimezone(london_tz).date()
+    else:
+        reference_date = datetime.date.today()
+
+    def et_minutes_to_london_option(mins_from_midnight_et: int) -> dict:
+        et_hour = mins_from_midnight_et // 60
+        et_min = mins_from_midnight_et % 60
+        et_dt = datetime.datetime(
+            reference_date.year, reference_date.month, reference_date.day,
+            et_hour, et_min, tzinfo=et_tz,
+        )
+        london_dt = et_dt.astimezone(london_tz)
+        value = london_dt.hour * 60 + london_dt.minute
+        return {"label": london_dt.strftime("%H:%M"), "value": value}
+
+    start_et = 9 * 60 + 30
+    end_et = 17 * 60
+    TIME_OPTIONS = [
+        et_minutes_to_london_option(m)
+        for m in range(start_et, end_et + 1, 30)
+    ]
+    DEFAULT_TIME_FROM = TIME_OPTIONS[0]["value"] if TIME_OPTIONS else start_et
+    DEFAULT_TIME_TO = TIME_OPTIONS[-1]["value"] if TIME_OPTIONS else end_et
+    time_options_json = json.dumps(TIME_OPTIONS)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -114,6 +159,14 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
     <label>Tags</label>
     <div class="tag-buttons" id="tag-buttons">
       <button class="tag-btn active" data-tag="__all__">All</button>
+    </div>
+  </div>
+  <div class="filter-group">
+    <label>Entry Time (London)</label>
+    <div style="display:flex; gap: 10px; align-items:center;">
+      <select id="time-from-filter"></select>
+      <span style="color:#8b949e; font-size:0.8rem;">to</span>
+      <select id="time-to-filter"></select>
     </div>
   </div>
 </div>
@@ -208,6 +261,9 @@ def build_report(results: list[TradeResult], trades: list[dict], output_path: st
 const RAW = {data_json};
 const ALL_TAGS = {tags_json};
 const ALL_VARIANTS = {variants_json};
+const TIME_OPTIONS = {time_options_json};
+const DEFAULT_TIME_FROM = {DEFAULT_TIME_FROM};
+const DEFAULT_TIME_TO = {DEFAULT_TIME_TO};
 const VARIANT_META = {{}};
 RAW.forEach(r => {{
   if (!VARIANT_META[r.variant]) {{
@@ -239,6 +295,21 @@ const MAX_STATS_ROWS = 200;
 const PAGE_SIZE = 100;
 let currentPage = 1;
 
+// Populate Entry Time dropdowns (values are minutes since midnight in Europe/London).
+function populateTimeSelect(selectId, defaultValue) {{
+  const sel = document.getElementById(selectId);
+  TIME_OPTIONS.forEach(opt => {{
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    sel.appendChild(o);
+  }});
+  sel.value = String(defaultValue);
+}}
+
+populateTimeSelect('time-from-filter', DEFAULT_TIME_FROM);
+populateTimeSelect('time-to-filter', DEFAULT_TIME_TO);
+
 function toggleTag(tag) {{
   if (tag === '__all__') {{
     activeTags = new Set(['__all__']);
@@ -257,11 +328,21 @@ function toggleTag(tag) {{
 
 function getFiltered() {{
   const dir = document.getElementById('dir-filter').value;
+  const fromVal = parseInt(document.getElementById('time-from-filter').value, 10);
+  const toVal = parseInt(document.getElementById('time-to-filter').value, 10);
+  const applyTimeFilter = !(fromVal === DEFAULT_TIME_FROM && toVal === DEFAULT_TIME_TO);
+  const lo = Math.min(fromVal, toVal);
+  const hi = Math.max(fromVal, toVal);
   return RAW.filter(r => {{
     if (dir !== 'all' && r.direction !== dir) return false;
     if (!activeTags.has('__all__')) {{
       const tradeTags = r.tags ? r.tags.split(', ') : [];
       if (!tradeTags.some(t => activeTags.has(t))) return false;
+    }}
+    if (applyTimeFilter) {{
+      const mins = r.entry_time_london_minutes;
+      if (mins === null || mins === undefined || Number.isNaN(mins)) return false;
+      if (mins < lo || mins > hi) return false;
     }}
     return true;
   }});
@@ -394,6 +475,8 @@ function update() {{
 }}
 
 document.getElementById('dir-filter').addEventListener('change', () => {{ currentPage = 1; update(); }});
+document.getElementById('time-from-filter').addEventListener('change', () => {{ currentPage = 1; update(); }});
+document.getElementById('time-to-filter').addEventListener('change', () => {{ currentPage = 1; update(); }});
 document.getElementById('prev-page').addEventListener('click', () => {{ currentPage -= 1; update(); }});
 document.getElementById('next-page').addEventListener('click', () => {{ currentPage += 1; update(); }});
 update();

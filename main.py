@@ -97,6 +97,7 @@ def main():
             client=client,
             dataset=db_cfg["dataset"],
             schema=db_cfg["schema"],
+            expected_entry_price=trade.get("entry_price"),
         )
 
     print("\nStarting replay...\n")

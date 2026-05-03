@@ -119,6 +119,9 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
             high_watermark_r = current_r
         if high_watermark_r > mfe_r:
             mfe_r = high_watermark_r
+        # DEBUG — remove after diagnosis
+        if trade_index == 0:
+            print(f"  ts={ts} current_r={current_r:.3f} wm={high_watermark_r:.3f} stop_r={stop_r:.3f} bid={bid:.2f} ask={ask:.2f}")
 
         # ---------------------------------------------------------------- #
         # Determine stop level in R
@@ -234,6 +237,28 @@ def replay_all(trades: list[dict], tick_loader, variants: list[Variant]) -> list
         except Exception as e:
             print(f"  WARNING: Could not load ticks for trade {i}: {e}")
             continue
+
+        # One-time debug logging for the first trade only.
+        if i == 0:
+            try:
+                entry_ts = trade.get("timestamp")
+                entry_price = trade.get("entry_price")
+                if ticks is None or ticks.empty:
+                    first_ts = last_ts = None
+                    first_bid = first_ask = None
+                else:
+                    first_ts = ticks.index[0]
+                    last_ts = ticks.index[-1]
+                    first_bid = ticks["bid_px_00"].iloc[0] if "bid_px_00" in ticks.columns else None
+                    first_ask = ticks["ask_px_00"].iloc[0] if "ask_px_00" in ticks.columns else None
+
+                print("\nDEBUG (first trade only):")
+                print(f"  Entry timestamp (UTC): {entry_ts.isoformat() if entry_ts else None}")
+                print(f"  Tick first/last timestamp: {first_ts} .. {last_ts}")
+                print(f"  Entry price (CSV): {entry_price}")
+                print(f"  First bid/ask from ticks: bid={first_bid}, ask={first_ask}\n")
+            except Exception as e:
+                print(f"  DEBUG warning: failed to print first-trade diagnostics: {e}")
 
         for variant in variants:
             try:

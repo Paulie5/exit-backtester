@@ -8,6 +8,7 @@ import json
 import datetime
 from pathlib import Path
 import pandas as pd
+import numpy as np
 
 
 def get_cache_path(cache_dir: str, symbol: str, date_str: str) -> Path:
@@ -18,6 +19,43 @@ def get_cache_path(cache_dir: str, symbol: str, date_str: str) -> Path:
 def cache_symbol(symbol: str) -> str:
     """Normalizes configured symbol string for cache file names."""
     return symbol.replace(".", "_")
+
+
+def _maybe_scale_fixed_point_prices(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Databento can store price fields as fixed-point integers scaled by 1e9.
+    If bid_px_00 / ask_px_00 look like they are scaled that way, convert to decimals.
+    """
+    required = ("bid_px_00", "ask_px_00")
+    if not all(c in df.columns for c in required):
+        return df
+
+    # Coerce to numeric in case parquet deserializes as object.
+    bid = pd.to_numeric(df["bid_px_00"], errors="coerce")
+    ask = pd.to_numeric(df["ask_px_00"], errors="coerce")
+
+    # Heuristic: raw decimal NQ prices are O(1e4-1e5). Fixed-point scaled by 1e9
+    # will be O(1e13-1e14). Use a conservative threshold.
+    sample = pd.concat([bid, ask]).dropna().to_numpy()
+    if sample.size == 0:
+        return df
+
+    median_abs = float(np.nanmedian(np.abs(sample)))
+    if median_abs > 1e8:
+        scale = 1_000_000_000.0
+        df = df.copy()
+        df["bid_px_00"] = bid / scale
+        df["ask_px_00"] = ask / scale
+    else:
+        # Still ensure we return numeric decimal types (not object).
+        df = df.copy()
+        df["bid_px_00"] = bid
+        df["ask_px_00"] = ask
+
+    bid0 = df["bid_px_00"].dropna().iloc[0] if df["bid_px_00"].notna().any() else None
+    ask0 = df["ask_px_00"].dropna().iloc[0] if df["ask_px_00"].notna().any() else None
+    print(f"Price check after load: first bid={bid0}, first ask={ask0}")
+    return df
 
 
 def check_cost(client, dataset: str, schema: str, symbol: str,
@@ -41,44 +79,55 @@ def resolve_front_month_symbol(client, dataset: str, date: datetime.date,
     Resolves a continuous symbol to a raw_symbol for a specific date.
     Returns None when resolution fails or produces no symbol.
     """
+    # Databento symbology returns nested shapes like:
+    #   {"result": {"NQ.c.0": [{"d0": "...", "d1": "...", "s": "<instrument_id>"}]}, ...}
+    #
+    # For GLBX.MDP3, continuous -> raw_symbol is not a supported combination, so we:
+    #   continuous -> instrument_id -> raw_symbol
+    # using a date range of [date, date+1) to satisfy API constraints.
+    end_date = date + datetime.timedelta(days=1)
+
     try:
-        resolved = client.symbology.resolve(
+        resolved1 = client.symbology.resolve(
             dataset=dataset,
             symbols=[continuous_symbol],
             stype_in="continuous",
-            stype_out="raw_symbol",
+            stype_out="instrument_id",
             start_date=date,
-            end_date=date,
+            end_date=end_date,
         )
     except Exception:
         return None
 
-    # Databento response shape can vary by client version; handle common forms.
-    if isinstance(resolved, dict):
-        value = resolved.get(continuous_symbol)
-        if isinstance(value, str) and value:
-            return value
-        if isinstance(value, list) and value:
-            first = value[0]
-            if isinstance(first, str) and first:
-                return first
-            if isinstance(first, dict):
-                candidate = first.get("raw_symbol") or first.get("symbol") or first.get("s")
-                if isinstance(candidate, str) and candidate:
-                    return candidate
+    try:
+        payload1 = resolved1.get("result", resolved1)
+        inst_entries = payload1.get(continuous_symbol)
+        if not inst_entries or not isinstance(inst_entries, list):
+            return None
+        inst_id = inst_entries[0].get("s") if isinstance(inst_entries[0], dict) else None
+        if inst_id is None:
+            return None
 
-    to_df = getattr(resolved, "to_df", None)
-    if callable(to_df):
-        try:
-            df = resolved.to_df()
-            if not df.empty:
-                for col in ("raw_symbol", "symbol", "s"):
-                    if col in df.columns:
-                        val = str(df.iloc[0][col]).strip()
-                        if val:
-                            return val
-        except Exception:
-            pass
+        resolved2 = client.symbology.resolve(
+            dataset=dataset,
+            symbols=[inst_id],
+            stype_in="instrument_id",
+            stype_out="raw_symbol",
+            start_date=date,
+            end_date=end_date,
+        )
+        payload2 = resolved2.get("result", resolved2)
+
+        # payload2 is keyed by instrument_id as a string.
+        key = str(inst_id)
+        raw_entries = payload2.get(key)
+        if not raw_entries or not isinstance(raw_entries, list):
+            return None
+        raw_symbol = raw_entries[0].get("s") if isinstance(raw_entries[0], dict) else None
+        if isinstance(raw_symbol, str) and raw_symbol:
+            return raw_symbol.strip()
+    except Exception:
+        return None
 
     return None
 
@@ -217,7 +266,8 @@ def load_ticks_for_trade(trade_timestamp: datetime.datetime,
                          cache_dir: str,
                          client,
                          dataset: str,
-                         schema: str) -> pd.DataFrame:
+                         schema: str,
+                         expected_entry_price: float | None = None) -> pd.DataFrame:
     """
     Returns tick data starting from trade_timestamp for lookahead_hours duration.
     Downloads and caches any missing days automatically (with cost check per day).
@@ -231,11 +281,13 @@ def load_ticks_for_trade(trade_timestamp: datetime.datetime,
 
     frames = []
     cache_sym = cache_symbol(symbol)
+    trade_date = trade_timestamp.date()
     for date in required_dates:
         cache_path = get_cache_path(cache_dir, cache_sym, date.strftime("%Y%m%d"))
         if not cache_path.exists():
             download_date(client, dataset, schema, symbol, date, cache_dir)
         df = pd.read_parquet(cache_path)
+        df = _maybe_scale_fixed_point_prices(df)
         frames.append(df)
 
     if not frames:
@@ -251,4 +303,33 @@ def load_ticks_for_trade(trade_timestamp: datetime.datetime,
         ts_start = ts_start.tz_convert("UTC")
     ts_end = ts_start + pd.Timedelta(hours=lookahead_hours)
     mask = (combined.index >= ts_start) & (combined.index <= ts_end)
-    return combined[mask].copy()
+    ticks = combined[mask].copy()
+
+    # Debug: for this trade, print the raw contract resolved from the continuous
+    # symbol and 5 bid samples from the *actual loaded tick window*.
+    if expected_entry_price is not None and not ticks.empty:
+        resolved_raw = resolve_front_month_symbol(client, dataset, trade_date, symbol)
+        sample_bids = (
+            ticks["bid_px_00"].head(5).to_list()
+            if "bid_px_00" in ticks.columns
+            else []
+        )
+        first_bid = sample_bids[0] if sample_bids else None
+        diff_pct = (
+            (abs(first_bid - expected_entry_price) / expected_entry_price) * 100
+            if first_bid is not None and expected_entry_price
+            else None
+        )
+        print(
+            "\nDEBUG (continuous back-adjust check):"
+            f"\n  Continuous symbol: {symbol}"
+            f"\n  Trade date: {trade_date}"
+            f"\n  Resolved raw contract: {resolved_raw}"
+            f"\n  CSV entry_price: {expected_entry_price}"
+            f"\n  Tick bid_px_00 first 5 samples (loaded window): {sample_bids}"
+            f"\n  First bid vs CSV entry diff: {diff_pct:.3f}%"
+            if diff_pct is not None
+            else ""
+        )
+
+    return ticks
