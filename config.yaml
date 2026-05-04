@@ -1,20 +1,25 @@
 variants:
-  - mode: fixed
-    hard_target: null
-    trail_range: [2.0, 2.0]
+
+  - mode: target_only
+    enabled: true
+    target_range: [3.0, 6.0]
+    increment: 1.0
+
+  - mode: trailing_stop_no_target
+    enabled: true
+    trailing_stop_range: [1.5, 3.0]
     increment: 0.5
 
-  - mode: fixed
-    trail_range: [2.0, 2.0]
-    target_range: [4.0, 4.0]
+  - mode: trailing_stop_with_target
+    enabled: true
+    trailing_stop_range: [1.5, 3.0]
+    hard_target_range: [3.0, 6.0]
     increment: 0.5
 
-  - mode: stepped
-    target_range: [4.0, 4.0]
-    include_no_target: false
-    max_levels: 2
-    start_range: [1.0, 1.0]
-    trailing_range: [1.5, 1.5]
+  - mode: breakeven_stop_with_target
+    enabled: false
+    breakeven_trigger_range: [1.0, 3.0]
+    hard_target_range: [4.0, 5.0]
     increment: 0.5
 
 databento:
@@ -22,17 +27,96 @@ databento:
   dataset: "GLBX.MDP3"
   schema: "mbp-1"
   symbol: "NQ.c.0"
-  cache_dir: "data/cache"
+  cache_dir: "/Users/apple/Documents/coding/exit backtester/nq_cache"
 
 csv:
-  date_col: "date"
-  entry_time_col: "entry_time"
-  direction_col: "direction"
-  entry_price_col: "entry_price"
+  timestamp_col: "open_date"
+  direction_col: "trade_position"
+  entry_price_col: "open_price"
   stop_loss_col: "stop_loss"
-  exit_price_col: "exit_price"
-  exit_time_col: "exit_time"
+  target_col: "profit_target"
   tags_col: "tags"
 
 output:
   report_path: "output/report.html"
+
+# variants:
+#
+#   # ─── MODE 1: HARD TARGET, NO TRAIL ───────────────────────────────────────────
+#   # Simplest possible exit. Stop sits permanently at the initial stop loss (-1R)
+#   # and never moves. Trade exits when price hits the hard target, or when the
+#   # initial stop is triggered. Tests whether a pure fixed risk/reward ratio
+#   # outperforms any trailing approach on this dataset.
+#   # target_range: the R-multiple targets to test, from 3.0R to 10.0R
+#   # increment: step size between targets — generates 3R, 4R, 5R... 10R variants
+#   - mode: target_only
+#     target_range: [3.0, 10.0]
+#     increment: 1.0
+#
+#   # ─── MODE 2: TRAILING STOP, NO HARD TARGET ───────────────────────────────────
+#   # Stop trails behind the high watermark at a fixed R distance. As price moves
+#   # in favour, the stop ratchets up in 0.1R increments — never backwards.
+#   # No hard target: trade runs until the trail is hit, however far price extends.
+#   # Tests whether letting winners run freely (no cap) beats taking fixed profits.
+#   # trailing_stop_range: trail distances to test — generates 1.5R, 2.0R, 2.5R, 3.0R variants
+#   # increment: step size between trail distances
+#   - mode: trailing_stop_no_target
+#     trailing_stop_range: [1.5, 3.0]
+#     increment: 0.5
+#
+#   # ─── MODE 3: TRAILING STOP WITH HARD TARGET ──────────────────────────────────
+#   # Same trailing mechanic as Mode 2, but adds a hard target as a ceiling.
+#   # Whichever triggers first wins — target or trail. This tests whether capping
+#   # the upside (guaranteeing a full exit at target) produces better expectancy
+#   # than the open-ended trail, particularly on trades that extend then reverse.
+#   # trailing_stop_range: trail distances to test — 2.0R, 2.5R, 3.0R
+#   # hard_target_range: target R-multiples to test — 3.0R through 10.0R
+#   # increment: step size applied to both ranges
+#   # All combinations are generated — e.g. 2R trail / 4R target, 3R trail / 6R target etc.
+#   - mode: trailing_stop_with_target
+#     trailing_stop_range: [2.0, 3.0]
+#     hard_target_range: [3.0, 10.0]
+#     increment: 0.5
+#
+#   # ─── MODE 4: STEPPED TRAIL, NO HARD TARGET ───────────────────────────────────
+#   # Multi-level trail. Instead of one fixed trail distance for the whole trade,
+#   # the trail distance can change as price progresses through R-multiple thresholds.
+#   # Each level defines: when it activates (start_trailing_at) and how far behind
+#   # the stop trails (trailing_stop). Stop advances in 0.1R increments within each
+#   # level. Stop never moves backwards under any circumstances.
+#   # Up to 3 levels per variant. All combinations of activation threshold and trail
+#   # distance are generated from the ranges below.
+#   # trailing_stop_variants: the trail distances (in R) to test across all levels
+#   # include_target: false — no hard target, trade runs until trail is hit
+#   # max_levels: maximum number of step levels per variant (capped at 3)
+#   # start_trailing_at_range: R thresholds at which a level can activate — 1.0R to 3.0R
+#   # increment: step size for start_trailing_at_range — generates 1.0R, 1.5R, 2.0R, 2.5R, 3.0R
+#   - mode: stepped
+#     trailing_stop_variants: [1.0, 1.5, 2.0, 2.5, 3.0]
+#     include_target: false
+#     max_levels: 3
+#     start_trailing_at_range: [1.0, 3.0]
+#     increment: 0.5
+#
+#   # ─── MODE 5: STEPPED TRAIL WITH HARD TARGET ──────────────────────────────────
+#   # Identical to Mode 4 but adds a hard target as a ceiling. The stepped trail
+#   # manages the stop as price progresses; the hard target guarantees a full exit
+#   # if price reaches it before the trail is hit. Tests whether adding a fixed
+#   # profit ceiling improves expectancy over the open-ended stepped trail.
+#   # trailing_stop_variants: trail distances (in R) available per level
+#   # include_target: true — hard target is active
+#   # target_range: R-multiple targets to test — 3.0R through 10.0R
+#   # max_levels: maximum number of step levels per variant (capped at 3)
+#   # start_trailing_at_range: R thresholds at which a level can activate — 1.5R to 3.0R
+#   # increment: step size for both target_range and start_trailing_at_range
+#   - mode: stepped
+#     trailing_stop_variants: [1.0, 1.5, 2.0, 2.5, 3.0]
+#     include_target: true
+#     target_range: [3.0, 10.0]
+#     max_levels: 3
+#     start_trailing_at_range: [1.5, 3.0]
+#     increment: 0.5
+
+# cd "/Users/apple/Dropbox/coding trading 2026/exit backtester"
+#  source venv/bin/activate
+#  caffeinate -i python3 main.py --csv "/Users/apple/Library/CloudStorage/GoogleDrive-paulfoley17@gmail.com/My Drive/1 trading 2026/15 tradesviz trades exports csv/K4LdyEtP_trades_export_20260503.csv" --lookahead 8 --yes

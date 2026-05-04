@@ -1,20 +1,33 @@
 variants:
-  - mode: fixed
-    hard_target: null
-    trail_range: [0.5, 4.0]
+  - mode: trailing_stop_no_target
+    enabled: true
+    trailing_stop_range: [0.5, 4.0]
     increment: 0.5
 
-  - mode: fixed
-    trail_range: [0.5, 4.0]
-    target_range: [2.0, 10.0]
+  - mode: trailing_stop_with_target
+    enabled: true
+    trailing_stop_range: [0.5, 4.0]
+    hard_target_range: [2.0, 10.0]
+    increment: 0.5
+
+  - mode: breakeven_stop_with_target
+    enabled: false
+    breakeven_trigger_range: [1.0, 3.0]
+    hard_target_range: [4.0, 5.0]
     increment: 0.5
 
   - mode: stepped
+    enabled: true
     target_range: [2.0, 10.0]
-    include_no_target: true
+    include_target: false        # true = numeric targets only; false = numeric targets plus open-ended (no target) variants
     max_levels: 3
-    start_range: [1.0, 3.0]
-    trailing_range: [1.0, 3.0]
+    start_trailing_at_range: [1.0, 3.0]
+    trailing_stop_variants: [1.0, 1.5, 2.0, 2.5, 3.0]
+    increment: 0.5
+
+  - mode: target_only
+    enabled: true
+    target_range: [2.0, 10.0]
     increment: 0.5
 
 databento:
@@ -25,13 +38,11 @@ databento:
   cache_dir: "data/cache"
 
 csv:
-  date_col: "date"
-  entry_time_col: "entry_time"
-  direction_col: "direction"
-  entry_price_col: "entry_price"
+  timestamp_col: "open_date"
+  direction_col: "trade_position"
+  entry_price_col: "open_price"
   stop_loss_col: "stop_loss"
-  exit_price_col: "exit_price"
-  exit_time_col: "exit_time"
+  target_col: "profit_target"
   tags_col: "tags"
 
 output:

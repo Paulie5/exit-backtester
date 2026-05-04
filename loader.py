@@ -1,6 +1,6 @@
 """
 loader.py
-Parses the TraderSync CSV export and the YAML config file.
+Parses the TradesViz CSV export and the YAML config file.
 """
 
 import yaml
@@ -8,8 +8,20 @@ import pandas as pd
 import datetime
 import itertools
 import os
-from zoneinfo import ZoneInfo
 from replay_engine import Variant, Level
+
+
+def _parse_iso8601_utc_timestamp(raw: str) -> datetime.datetime:
+    """Parse TradesViz open_date; normalise +0000 so datetime.fromisoformat accepts it."""
+    s = raw.strip()
+    if s.endswith("+0000"):
+        s = s[:-5] + "+00:00"
+    elif s.endswith("-0000"):
+        s = s[:-5] + "-00:00"
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
 
 
 def load_config(config_path: str) -> dict:
@@ -35,6 +47,13 @@ def parse_variants(config: dict) -> list[Variant]:
     variants = []
     EPS = 1e-9
 
+    variant_blocks = config.get("variants")
+    if variant_blocks is None:
+        variant_blocks = []
+    if not isinstance(variant_blocks, list):
+        raise ValueError("config 'variants' must be a list.")
+    variant_blocks = [b for b in variant_blocks if b.get("enabled", True) is not False]
+
     def fmt_r(value: float) -> str:
         return f"{float(value):.1f}"
 
@@ -50,44 +69,65 @@ def parse_variants(config: dict) -> list[Variant]:
             current = start + i * step
         return values
 
-    for v in config["variants"]:
-        if v["mode"] == "fixed":
+    for v in variant_blocks:
+        if v["mode"] == "trailing_stop_no_target":
             increment = float(v["increment"])
-            trail_start, trail_end = float(v["trail_range"][0]), float(v["trail_range"][1])
-            trails = frange_inclusive(trail_start, trail_end, increment)
-
-            has_target_range = "target_range" in v and v["target_range"] is not None
-            if not has_target_range:
-                # Fixed, no target block
-                for trail in trails:
-                    variants.append(Variant(
-                        name=f"Fixed trail {fmt_r(trail)}R, no target",
-                        mode="fixed",
-                        trail=trail,
-                        hard_target=None,
-                    ))
-            else:
-                # Fixed, with target block
-                target_start, target_end = float(v["target_range"][0]), float(v["target_range"][1])
-                targets = frange_inclusive(target_start, target_end, increment)
-                for trail, target in itertools.product(trails, targets):
-                    if target <= trail:
-                        continue
-                    variants.append(Variant(
-                        name=f"Fixed trail {fmt_r(trail)}R, target {fmt_r(target)}R",
-                        mode="fixed",
-                        trail=trail,
-                        hard_target=target,
-                    ))
+            tr0, tr1 = float(v["trailing_stop_range"][0]), float(v["trailing_stop_range"][1])
+            trails = frange_inclusive(tr0, tr1, increment)
+            for trail in trails:
+                variants.append(Variant(
+                    name=f"Trail {fmt_r(trail)}R, no target",
+                    mode="trailing_stop_no_target",
+                    trail=trail,
+                    hard_target=None,
+                    levels=[],
+                ))
+        elif v["mode"] == "trailing_stop_with_target":
+            increment = float(v["increment"])
+            tr0, tr1 = float(v["trailing_stop_range"][0]), float(v["trailing_stop_range"][1])
+            ht0, ht1 = float(v["hard_target_range"][0]), float(v["hard_target_range"][1])
+            trails = frange_inclusive(tr0, tr1, increment)
+            targets = frange_inclusive(ht0, ht1, increment)
+            for trail, target in itertools.product(trails, targets):
+                if target <= trail:
+                    continue
+                variants.append(Variant(
+                    name=f"Trail {fmt_r(trail)}R, target {fmt_r(target)}R",
+                    mode="trailing_stop_with_target",
+                    trail=trail,
+                    hard_target=target,
+                    levels=[],
+                ))
+        elif v["mode"] == "breakeven_stop_with_target":
+            increment = float(v["increment"])
+            bt0, bt1 = float(v["breakeven_trigger_range"][0]), float(v["breakeven_trigger_range"][1])
+            ht0, ht1 = float(v["hard_target_range"][0]), float(v["hard_target_range"][1])
+            triggers = frange_inclusive(bt0, bt1, increment)
+            targets = frange_inclusive(ht0, ht1, increment)
+            for be_trig, target in itertools.product(triggers, targets):
+                if target <= be_trig:
+                    continue
+                variants.append(Variant(
+                    name=f"BE trigger {fmt_r(be_trig)}R / target {fmt_r(target)}R",
+                    mode="breakeven_stop_with_target",
+                    trail=None,
+                    hard_target=target,
+                    levels=[],
+                    breakeven_trigger=be_trig,
+                ))
         elif v["mode"] == "stepped":
             increment = float(v["increment"])
             max_levels = int(v["max_levels"])
-            include_no_target = bool(v.get("include_no_target", False))
+            include_no_target = not bool(v.get("include_target", True))
             if max_levels < 1:
                 raise ValueError(f"Stepped max_levels must be >= 1, got {max_levels}.")
 
-            start_vals = frange_inclusive(float(v["start_range"][0]), float(v["start_range"][1]), increment)
-            trailing_vals = frange_inclusive(float(v["trailing_range"][0]), float(v["trailing_range"][1]), increment)
+            start_vals = frange_inclusive(
+                float(v["start_trailing_at_range"][0]),
+                float(v["start_trailing_at_range"][1]),
+                increment,
+            )
+            trailing_vals = [float(x) for x in v["trailing_stop_variants"]]
             target_vals = frange_inclusive(float(v["target_range"][0]), float(v["target_range"][1]), increment)
             hard_targets = target_vals + ([None] if include_no_target else [])
 
@@ -146,6 +186,18 @@ def parse_variants(config: dict) -> list[Variant]:
                 f"Generated {len(level_sets):,} valid level sets, "
                 f"{stepped_variant_count:,} stepped variants total"
             )
+        elif v["mode"] == "target_only":
+            increment = float(v["increment"])
+            target_start, target_end = float(v["target_range"][0]), float(v["target_range"][1])
+            targets = frange_inclusive(target_start, target_end, increment)
+            for target in targets:
+                variants.append(Variant(
+                    name=f"Hard target {fmt_r(target)}R, no trail",
+                    mode="target_only",
+                    trail=None,
+                    hard_target=target,
+                    levels=[],
+                ))
         else:
             raise ValueError(f"Unknown variant mode: {v['mode']}")
     return variants
@@ -170,21 +222,14 @@ def load_trades(csv_path: str, cfg: dict) -> list[dict]:
     trades = []
     for i, row in df.iterrows():
         try:
-            date_str = row[c["date_col"]].strip()
-            time_str = row[c["entry_time_col"]].strip()
-            local_dt = datetime.datetime.strptime(
-                f"{date_str} {time_str}",
-                "%d-%m-%Y %H:%M",
-            ).replace(tzinfo=ZoneInfo("Europe/London"))
-            timestamp = local_dt.astimezone(datetime.timezone.utc)
+            timestamp = _parse_iso8601_utc_timestamp(row[c["timestamp_col"]])
 
             entry_price = float(row[c["entry_price_col"]])
             stop_loss = float(row[c["stop_loss_col"]])
             direction = row[c["direction_col"]].strip().lower()
             tags_raw = row.get(c["tags_col"], "")
             tags = [t.strip() for t in str(tags_raw).split(",") if t.strip()]
-            _ = row[c["exit_price_col"]]
-            _ = row[c["exit_time_col"]]
+            _ = row[c["target_col"]]
 
             if direction not in {"long", "short"}:
                 raise ValueError(

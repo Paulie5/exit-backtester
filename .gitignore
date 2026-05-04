@@ -6,6 +6,7 @@ debug.txt
 
 data/cache/
 output/report.html
+output/*.html
 output/full_replay.log
 output/*.log
 output/*.csv

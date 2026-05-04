@@ -7,12 +7,11 @@ Usage:
     python main.py --prefetch --start 2024-01-01 --end 2026-01-01
 
     # Run full analysis
-    python main.py --csv trades.csv [--lookahead 48]
+    python main.py --csv trades.csv [--lookahead 7]
 
     # Optional: specify a different config file
     python main.py --csv trades.csv --config config.yaml
 """
-
 import argparse
 import datetime
 from pathlib import Path
@@ -35,12 +34,12 @@ def main():
     parser.add_argument("--start", help="Start date for prefetch (YYYY-MM-DD)")
     parser.add_argument("--end", help="End date for prefetch (YYYY-MM-DD)")
     parser.add_argument("--yes", action="store_true",
-                        help="Auto-confirm prompts (prefetch mode only)")
+                        help="Auto-confirm cost prompts (prefetch and per-day analysis downloads)")
 
     # Analysis mode
     parser.add_argument("--csv", help="Path to TraderSync CSV export")
-    parser.add_argument("--lookahead", type=int, default=48,
-                        help="Hours of tick data to load after entry (default: 48)")
+    parser.add_argument("--lookahead", type=int, default=7,
+                        help="Hours of tick data to load after entry (default: 7)")
 
     args = parser.parse_args()
     config = load_config(args.config)
@@ -98,6 +97,7 @@ def main():
             dataset=db_cfg["dataset"],
             schema=db_cfg["schema"],
             expected_entry_price=trade.get("entry_price"),
+            auto_confirm=args.yes,
         )
 
     print("\nStarting replay...\n")
@@ -112,3 +112,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -133,7 +133,8 @@ def resolve_front_month_symbol(client, dataset: str, date: datetime.date,
 
 
 def download_date(client, dataset: str, schema: str, symbol: str,
-                  date: datetime.date, cache_dir: str) -> Path:
+                  date: datetime.date, cache_dir: str,
+                  auto_confirm: bool = False) -> Path:
     """
     Downloads one full day of MBP-1 tick data for the given date.
     Performs cost check first and prompts user to confirm before downloading.
@@ -163,9 +164,12 @@ def download_date(client, dataset: str, schema: str, symbol: str,
         cost = check_cost(client, dataset, schema, request_symbol, start_dt, end_dt, stype_in=request_stype_in)
     print(f"Estimated cost: ${cost:.4f} USD")
 
-    confirm = input("Proceed with download? [y/N]: ").strip().lower()
-    if confirm != "y":
-        raise RuntimeError(f"Download cancelled for {date}.")
+    if auto_confirm:
+        print("Proceed with download? [y/N]: y")
+    else:
+        confirm = input("Proceed with download? [y/N]: ").strip().lower()
+        if confirm != "y":
+            raise RuntimeError(f"Download cancelled for {date}.")
 
     print(f"Downloading {request_symbol} MBP-1 for {date}...")
     data = client.timeseries.get_range(
@@ -267,7 +271,8 @@ def load_ticks_for_trade(trade_timestamp: datetime.datetime,
                          client,
                          dataset: str,
                          schema: str,
-                         expected_entry_price: float | None = None) -> pd.DataFrame:
+                         expected_entry_price: float | None = None,
+                         auto_confirm: bool = False) -> pd.DataFrame:
     """
     Returns tick data starting from trade_timestamp for lookahead_hours duration.
     Downloads and caches any missing days automatically (with cost check per day).
@@ -285,7 +290,10 @@ def load_ticks_for_trade(trade_timestamp: datetime.datetime,
     for date in required_dates:
         cache_path = get_cache_path(cache_dir, cache_sym, date.strftime("%Y%m%d"))
         if not cache_path.exists():
-            download_date(client, dataset, schema, symbol, date, cache_dir)
+            download_date(
+                client, dataset, schema, symbol, date, cache_dir,
+                auto_confirm=auto_confirm,
+            )
         df = pd.read_parquet(cache_path)
         df = _maybe_scale_fixed_point_prices(df)
         frames.append(df)

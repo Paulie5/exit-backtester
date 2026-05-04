@@ -7,6 +7,8 @@ Returns per-trade outcomes for all variants.
 import math
 from dataclasses import dataclass, field
 from typing import Optional
+
+import numpy as np
 import pandas as pd
 
 
@@ -20,10 +22,12 @@ class Level:
 @dataclass
 class Variant:
     name: str
-    mode: str                          # 'fixed' or 'stepped'
-    trail: Optional[float] = None      # fixed mode only
+    mode: str                          # trailing_stop_no_target, trailing_stop_with_target,
+                                       # target_only, stepped, or breakeven_stop_with_target
+    trail: Optional[float] = None      # trailing stop modes: trail distance in R
     hard_target: Optional[float] = None
     levels: list = field(default_factory=list)  # stepped mode only
+    breakeven_trigger: Optional[float] = None  # breakeven_stop_with_target: MFE R to move stop to 0R once
 
 
 @dataclass
@@ -34,7 +38,7 @@ class TradeResult:
     direction: str
     one_r: float
     exit_price: float
-    exit_reason: str   # 'trail' or 'target' or 'end_of_data'
+    exit_reason: str   # 'trail', 'target', 'initial_stop', 'breakeven_stop', or 'end_of_data'
     outcome_r: float
     mfe_r: float       # max favourable excursion in R
 
@@ -67,12 +71,24 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
     if one_r == 0:
         raise ValueError(f"Trade {trade_index}: 1R is zero — entry and stop loss are identical.")
 
+    if variant.mode == "target_only" and variant.hard_target is None:
+        raise ValueError(f"Trade {trade_index}: target_only variant '{variant.name}' requires hard_target.")
+    if variant.mode in ("trailing_stop_no_target", "trailing_stop_with_target") and variant.trail is None:
+        raise ValueError(f"Trade {trade_index}: variant '{variant.name}' requires trail distance.")
+    if variant.mode == "breakeven_stop_with_target":
+        if variant.breakeven_trigger is None or variant.hard_target is None:
+            raise ValueError(
+                f"Trade {trade_index}: breakeven_stop_with_target variant '{variant.name}' "
+                "requires breakeven_trigger and hard_target."
+            )
+
     # ------------------------------------------------------------------ #
     # Initialise state
     # ------------------------------------------------------------------ #
     high_watermark_r = 0.0   # best excursion achieved, in R
     stop_r = -1.0            # stop level in R relative to entry (starts at -1R = initial stop)
     mfe_r = 0.0
+    breakeven_armed = False  # breakeven_stop_with_target: stop moved once to 0R
 
     # For stepped mode: track which level is active and current trail distance
     active_level_idx = -1    # -1 = no level active yet
@@ -97,13 +113,35 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
         return max(-1.0, raw_stop)
 
     # ------------------------------------------------------------------ #
-    # Tick loop
+    # Tick loop (NumPy arrays — avoids pandas iterrows() per-row overhead)
     # ------------------------------------------------------------------ #
-    for ts, row in ticks.iterrows():
+    if ticks.empty:
+        n = 0
+        bids = np.empty(0, dtype=np.float64)
+        asks = np.empty(0, dtype=np.float64)
+    else:
         try:
-            ask = float(row["ask_px_00"])
-            bid = float(row["bid_px_00"])
-        except (KeyError, ValueError):
+            bids = np.ascontiguousarray(
+                ticks["bid_px_00"].to_numpy(dtype=np.float64, copy=False)
+            )
+            asks = np.ascontiguousarray(
+                ticks["ask_px_00"].to_numpy(dtype=np.float64, copy=False)
+            )
+        except KeyError as e:
+            raise ValueError(
+                f"Trade {trade_index}: ticks DataFrame missing required column: {e}"
+            ) from e
+        n = int(bids.shape[0])
+        if asks.shape[0] != n:
+            raise ValueError(
+                f"Trade {trade_index}: bid_px_00 and ask_px_00 length mismatch "
+                f"({n} vs {asks.shape[0]})."
+            )
+
+    for i in range(n):
+        bid = bids[i]
+        ask = asks[i]
+        if not (np.isfinite(bid) and np.isfinite(ask)):
             continue
 
         # Price in R relative to entry
@@ -119,15 +157,19 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
             high_watermark_r = current_r
         if high_watermark_r > mfe_r:
             mfe_r = high_watermark_r
-        # DEBUG — remove after diagnosis
-        if trade_index == 0:
-            print(f"  ts={ts} current_r={current_r:.3f} wm={high_watermark_r:.3f} stop_r={stop_r:.3f} bid={bid:.2f} ask={ask:.2f}")
 
         # ---------------------------------------------------------------- #
         # Determine stop level in R
         # ---------------------------------------------------------------- #
-        if variant.mode == "fixed":
+        if variant.mode == "target_only":
+            pass  # stop stays at initial -1R; no trailing
+        elif variant.mode in ("trailing_stop_no_target", "trailing_stop_with_target"):
             stop_r = compute_fixed_stop_r(high_watermark_r, variant.trail)
+
+        elif variant.mode == "breakeven_stop_with_target":
+            if not breakeven_armed and high_watermark_r >= variant.breakeven_trigger:
+                stop_r = 0.0
+                breakeven_armed = True
 
         elif variant.mode == "stepped":
             levels = variant.levels
@@ -185,6 +227,12 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
 
         if triggered:
             outcome_r = (stop_price - entry) / one_r * sign
+            if variant.mode == "target_only":
+                exit_reason = "initial_stop"
+            elif variant.mode == "breakeven_stop_with_target":
+                exit_reason = "breakeven_stop" if breakeven_armed and stop_r == 0.0 else "initial_stop"
+            else:
+                exit_reason = "trail"
             return TradeResult(
                 trade_index=trade_index,
                 variant_name=variant.name,
@@ -192,7 +240,7 @@ def replay_trade(trade: dict, ticks: pd.DataFrame, variant: Variant) -> TradeRes
                 direction=direction,
                 one_r=one_r,
                 exit_price=stop_price,
-                exit_reason="trail",
+                exit_reason=exit_reason,
                 outcome_r=outcome_r,
                 mfe_r=mfe_r,
             )
@@ -266,5 +314,7 @@ def replay_all(trades: list[dict], tick_loader, variants: list[Variant]) -> list
                 results.append(result)
             except Exception as e:
                 print(f"  WARNING: Variant '{variant.name}' failed for trade {i}: {e}")
+
+        print(f"Trade {i + 1}/{total} complete.")
 
     return results
